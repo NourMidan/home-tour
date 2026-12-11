@@ -28,6 +28,12 @@
   #map .dot.on { background: var(--accent); box-shadow: 0 0 0 5px rgba(176,86,47,.3); }
   #map .cone { position: absolute; width: 0; height: 0; pointer-events: none; }
   #hint { position: fixed; bottom: 18px; left: 16px; color: #fff; font-size: 13px; opacity: .75; text-shadow: 0 1px 4px #000; }
+  #vidbtn { position: fixed; top: 16px; right: 16px; padding: 10px 16px; border-radius: 14px; border: 0; cursor: pointer;
+            background: var(--accent); color: #fff; font: 600 15px -apple-system, "Segoe UI", Roboto, sans-serif; box-shadow: 0 4px 18px rgba(0,0,0,.3); }
+  #vid { position: fixed; inset: 0; background: rgba(0,0,0,.92); display: none; place-items: center; z-index: 10; }
+  #vid.on { display: grid; }
+  #vid video { width: min(96vw, 1280px); max-height: 86vh; border-radius: 12px; background: #000; }
+  #vid button { position: absolute; top: 14px; right: 18px; font-size: 34px; line-height: 1; color: #fff; background: none; border: 0; cursor: pointer; }
   #fade { position: fixed; inset: 0; background: #000; opacity: 0; pointer-events: none; transition: opacity .25s; }
 </style>
 </head>
@@ -37,6 +43,8 @@
 <div id="hint">Drag to look around · scroll or pinch to zoom · tap the arrows to walk</div>
 <div id="map"><img src="map.jpg" alt="floor plan" /></div>
 <div id="fade"></div>
+<button id="vidbtn">▶ Watch the video</button>
+<div id="vid"><button aria-label="close">×</button><video controls playsinline preload="none" src="home_tour.mp4"></video></div>
 <script>
 // spots: plan coordinates in metres (x toward the terrace, y away from the reception), same as the model
 const SPOTS = {
@@ -192,6 +200,10 @@ addEventListener("resize", draw);
 addEventListener("keydown", e => {
   if (e.key === "ArrowLeft") yaw += 0.08; if (e.key === "ArrowRight") yaw -= 0.08; draw();
 });
+
+const vid = document.getElementById("vid"), vel = vid.querySelector("video");
+document.getElementById("vidbtn").onclick = () => { vid.classList.add("on"); vel.play(); };
+vid.querySelector("button").onclick = () => { vel.pause(); vid.classList.remove("on"); };
 
 yaw = heading(SPOTS.entrance.p, SPOTS.dining.p);
 go("entrance", false);
