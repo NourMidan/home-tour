@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Our home · virtual tour</title>
+<style>
+  :root { --ink: #2a2522; --paper: #f4efe7; --accent: #b0562f; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: #111; overflow: hidden; font-family: -apple-system, "Segoe UI", Roboto, sans-serif; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+  canvas:active { cursor: grabbing; }
+  #title { position: fixed; top: 16px; left: 16px; padding: 10px 16px; border-radius: 14px; background: rgba(244,239,231,.92);
+           color: var(--ink); font-weight: 650; font-size: 18px; letter-spacing: .2px; box-shadow: 0 4px 18px rgba(0,0,0,.25); }
+  #title small { display: block; font-weight: 450; font-size: 12px; opacity: .7; margin-top: 2px; }
+  .hot { position: fixed; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; gap: 6px;
+         cursor: pointer; user-select: none; -webkit-user-select: none; }
+  .hot .ring { width: 46px; height: 46px; border-radius: 50%; background: rgba(244,239,231,.9); border: 3px solid var(--accent);
+               display: grid; place-items: center; box-shadow: 0 4px 16px rgba(0,0,0,.35); transition: transform .15s; }
+  .hot:hover .ring { transform: scale(1.12); }
+  .hot .ring svg { width: 22px; height: 22px; fill: var(--accent); }
+  .hot .lbl { padding: 4px 10px; border-radius: 10px; background: rgba(42,37,34,.82); color: #fff; font-size: 13px; white-space: nowrap; }
+  #map { position: fixed; right: 16px; bottom: 16px; width: min(360px, 46vw); border-radius: 14px; overflow: hidden;
+         background: var(--paper); box-shadow: 0 6px 24px rgba(0,0,0,.35); }
+  #map img { display: block; width: 100%; }
+  #map .dot { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; background: #fff;
+              border: 3px solid var(--accent); cursor: pointer; }
+  #map .dot.on { background: var(--accent); box-shadow: 0 0 0 5px rgba(176,86,47,.3); }
+  #map .cone { position: absolute; width: 0; height: 0; pointer-events: none; }
+  #hint { position: fixed; bottom: 18px; left: 16px; color: #fff; font-size: 13px; opacity: .75; text-shadow: 0 1px 4px #000; }
+  #fade { position: fixed; inset: 0; background: #000; opacity: 0; pointer-events: none; transition: opacity .25s; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="title"></div>
+<div id="hint">Drag to look around · scroll or pinch to zoom · tap the arrows to walk</div>
+<div id="map"><img src="map.jpg" alt="floor plan" /></div>
+<div id="fade"></div>
+<script>
+// spots: plan coordinates in metres (x toward the terrace, y away from the reception), same as the model
+const SPOTS = {
+  entrance: { name: "Entrance", sub: "front door, kitchen on the right", p: [-1.6, 0.7] },
+  dining:   { name: "Reception · dining", sub: "bar to the kitchen, dining for six", p: [1.0, 2.0] },
+  living:   { name: "Reception · living", sub: "family seating and the TV corner", p: [6.55, 2.0] },
+  terrace:  { name: "Terrace", sub: "looking over the plaza", p: [10.55, 1.8] },
+  kitchen:  { name: "Kitchen", sub: "L-shape, open to the entrance", p: [-2.9, 2.45] },
+  lobby:    { name: "Lobby", sub: "to the bedrooms and the bath", p: [4.2, 4.18] },
+  bath:     { name: "Bathroom", sub: "walk-in shower", p: [-0.6, 5.0] },
+  gym:      { name: "Gym room", sub: "treadmill, bike, weights", p: [2.3, 5.5] },
+  master:   { name: "Master bedroom", sub: "with its own balcony", p: [6.3, 7.4] },
+  nour:     { name: "Your room", sub: "desk with 3 monitors, TV, coffee corner", p: [8.9, 4.7] },
+};
+// links: [from, to, aim point the arrow points at (a doorway), or null for straight]
+const LINKS = [
+  ["entrance", "dining", [3.0, 1.0]], ["entrance", "kitchen", [-0.36, 1.2]],
+  ["dining", "living", null], ["dining", "lobby", [1.92, 3.62]],
+  ["living", "terrace", [9.72, 1.83]],
+  ["lobby", "gym", [3.05, 4.74]], ["lobby", "master", [4.18, 4.74]], ["lobby", "bath", [0.0, 4.13]], ["lobby", "nour", [7.29, 4.18]],
+];
+// map image = the furnished plan render: 2400×1400 px, ortho 16.6 m, centred on plan (3.59, 4.13)
+const MAP = { w: 2400, h: 1400, s: 2400 / 16.6, cx: 3.59, cy: 4.13 };
+
+// ---------------------------------------------------------------- WebGL equirectangular viewer
+const cv = document.getElementById("c"), gl = cv.getContext("webgl");
+const vs = `attribute vec2 p; varying vec2 v; void main(){ v = p; gl_Position = vec4(p, 0., 1.); }`;
+const fs = `precision highp float; varying vec2 v; uniform sampler2D t; uniform float yaw, pitch, fov, asp;
+  const float PI = 3.14159265;
+  void main(){
+    float f = tan(fov * .5);
+    vec3 d = normalize(vec3(1., -v.x * f * asp, v.y * f));            // camera space: x fwd, y left, z up
+    float cp = cos(pitch), sp = sin(pitch);
+    d = vec3(d.x * cp - d.z * sp, d.y, d.x * sp + d.z * cp);           // pitch
+    float cy = cos(yaw), sy = sin(yaw);
+    d = vec3(d.x * cy - d.y * sy, d.x * sy + d.y * cy, d.z);           // yaw (world: x east, y north, z up)
+    float th = atan(d.y, d.x), ph = asin(clamp(d.z, -1., 1.));
+    gl_FragColor = texture2D(t, vec2(.5 - th / (2. * PI), .5 - ph / PI));
+  }`;
+function sh(type, src) { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; }
+const pr = gl.createProgram(); gl.attachShader(pr, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, fs));
+gl.linkProgram(pr); gl.useProgram(pr);
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+const lp = gl.getAttribLocation(pr, "p"); gl.enableVertexAttribArray(lp); gl.vertexAttribPointer(lp, 2, gl.FLOAT, false, 0, 0);
+const U = n => gl.getUniformLocation(pr, n);
+const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+let yaw = 0, pitch = -0.05, fov = 1.45, cur = null;
+const W = (x, y) => [x, -y];                                          // plan → world (y north)
+function heading(a, b) { const [ax, ay] = W(...a), [bx, by] = W(...b); return Math.atan2(by - ay, bx - ax); }
+
+function draw() {
+  const dpr = Math.min(devicePixelRatio || 1, 2), w = innerWidth, h = innerHeight;
+  if (cv.width !== w * dpr) { cv.width = w * dpr; cv.height = h * dpr; }
+  gl.viewport(0, 0, cv.width, cv.height);
+  gl.uniform1f(U("yaw"), yaw); gl.uniform1f(U("pitch"), pitch); gl.uniform1f(U("fov"), fov); gl.uniform1f(U("asp"), w / h);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  placeHotspots(w, h); placeCone();
+}
+// screen position of a horizontal direction (world heading th, slightly below the horizon)
+function project(th, w, h) {
+  const el = -0.22, dx = Math.cos(el) * Math.cos(th), dy = Math.cos(el) * Math.sin(th), dz = Math.sin(el);
+  const cy = Math.cos(-yaw), sy = Math.sin(-yaw); let x = dx * cy - dy * sy, y = dx * sy + dy * cy, z = dz;
+  const cp = Math.cos(-pitch), sp = Math.sin(-pitch); [x, z] = [x * cp - z * sp, x * sp + z * cp];
+  if (x <= 0.05) return null;
+  const f = Math.tan(fov / 2);
+  return [w / 2 + (-y / x) / (f * w / h) * w / 2, h / 2 - (z / x) / f * h / 2];
+}
+
+// ---------------------------------------------------------------- hotspots + map
+const hots = [];
+const ARROW = '<svg viewBox="0 0 24 24"><path d="M12 3l8 9h-5v9H9v-9H4z"/></svg>';
+function buildHotspots() {
+  hots.forEach(h => h.el.remove()); hots.length = 0;
+  for (const [a, b, aim] of LINKS) for (const [from, to] of [[a, b], [b, a]]) {
+    if (from !== cur) continue;
+    const el = document.createElement("div"); el.className = "hot";
+    el.innerHTML = `<div class="ring">${ARROW}</div><div class="lbl">${SPOTS[to].name}</div>`;
+    el.onclick = () => go(to, true); document.body.appendChild(el);
+    hots.push({ el, th: heading(SPOTS[from].p, aim || SPOTS[to].p) });
+  }
+}
+function placeHotspots(w, h) {
+  for (const hs of hots) {
+    const s = project(hs.th, w, h);
+    hs.el.style.display = s ? "flex" : "none";
+    if (s) { hs.el.style.left = s[0] + "px"; hs.el.style.top = s[1] + "px"; }
+  }
+}
+const map = document.getElementById("map"), mapImg = map.querySelector("img");
+const toMap = ([x, y]) => [(MAP.w / 2 + (x - MAP.cx) * MAP.s) / MAP.w * 100, (MAP.h / 2 + (y - MAP.cy) * MAP.s) / MAP.h * 100];
+const dots = {};
+for (const [k, s] of Object.entries(SPOTS)) {
+  const d = document.createElement("div"); d.className = "dot"; const [l, t] = toMap(s.p);
+  d.style.left = l + "%"; d.style.top = t + "%"; d.title = s.name; d.onclick = () => go(k, true);
+  map.appendChild(d); dots[k] = d;
+}
+const cone = document.createElement("div"); cone.className = "cone"; map.appendChild(cone);
+function placeCone() {
+  if (!cur) return; const [l, t] = toMap(SPOTS[cur].p);
+  cone.style.left = l + "%"; cone.style.top = t + "%";
+  cone.style.borderLeft = "26px solid rgba(176,86,47,.35)"; cone.style.borderTop = "12px solid transparent"; cone.style.borderBottom = "12px solid transparent";
+  cone.style.marginTop = "-12px"; cone.style.transformOrigin = "0 50%"; cone.style.transform = `rotate(${-yaw}rad)`;
+}
+
+// ---------------------------------------------------------------- navigation
+const fade = document.getElementById("fade"), title = document.getElementById("title");
+const cache = {};
+function load(k) {
+  // photos ship as small scripts (data URIs): browsers allow those in WebGL even when the page is opened from a file
+  if (!cache[k]) cache[k] = new Promise(r => {
+    const sc = document.createElement("script"); sc.src = `pano_${k}.js`;
+    sc.onload = () => { const im = new Image(); im.onload = () => r(im); im.src = window.PANO[k]; };
+    document.head.appendChild(sc);
+  });
+  return cache[k];
+}
+async function go(k, faceAway) {
+  const prev = cur;
+  fade.style.opacity = 1;
+  const im = await load(k);
+  await new Promise(r => setTimeout(r, 180));
+  gl.bindTexture(gl.TEXTURE_2D, tex); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, im);
+  cur = k;
+  if (prev && faceAway) yaw = heading(SPOTS[prev].p, SPOTS[k].p);   // keep walking in the same direction
+  title.innerHTML = `${SPOTS[k].name}<small>${SPOTS[k].sub}</small>`;
+  Object.values(dots).forEach(d => d.classList.remove("on")); dots[k].classList.add("on");
+  buildHotspots(); draw(); fade.style.opacity = 0;
+  for (const [a, b] of LINKS) { if (a === k) load(b); if (b === k) load(a); }   // preload neighbours
+}
+
+// ---------------------------------------------------------------- input
+let drag = null, pinch = null;
+cv.addEventListener("pointerdown", e => { drag = [e.clientX, e.clientY, yaw, pitch]; cv.setPointerCapture(e.pointerId); });
+cv.addEventListener("pointermove", e => {
+  if (!drag || pinch) return; const k = fov / innerHeight;
+  yaw = drag[2] + (e.clientX - drag[0]) * k; pitch = Math.max(-1.4, Math.min(1.4, drag[3] + (e.clientY - drag[1]) * k)); draw();
+});
+cv.addEventListener("pointerup", () => drag = null);
+addEventListener("wheel", e => { fov = Math.max(0.6, Math.min(1.9, fov * (1 + e.deltaY * 0.001))); draw(); }, { passive: true });
+cv.addEventListener("touchstart", e => { if (e.touches.length === 2) pinch = [Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY), fov]; });
+cv.addEventListener("touchmove", e => {
+  if (e.touches.length === 2 && pinch) {
+    const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+    fov = Math.max(0.6, Math.min(1.9, pinch[1] * pinch[0] / d)); draw();
+  }
+});
+cv.addEventListener("touchend", e => { if (e.touches.length < 2) pinch = null; });
+addEventListener("resize", draw);
+addEventListener("keydown", e => {
+  if (e.key === "ArrowLeft") yaw += 0.08; if (e.key === "ArrowRight") yaw -= 0.08; draw();
+});
+
+yaw = heading(SPOTS.entrance.p, SPOTS.dining.p);
+go("entrance", false);
+</script>
+</body>
+</html>
